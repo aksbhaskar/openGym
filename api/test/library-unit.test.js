@@ -12,6 +12,7 @@ import { jpegClean, pngClean, webpClean, gifClean, wavInfo, mp4Clean } from '../
 import { createLibraryStore, loadCatalogueHashes, newItemId, ITEM_ID_RE } from '../library/store.js';
 import { libraryConfig } from '../library/config.js';
 import { autoHide } from '../library/moderation.js';
+import { libraryRoutes } from '../library/routes.js';
 import * as M from './media-samples.mjs';
 
 const h = n => crypto.createHash('sha256').update(String(n)).digest('hex');
@@ -146,4 +147,44 @@ test('auto-hide: three different people, or one licence report; reports before a
   assert.equal(autoHide(ok, cfg), false);
   const lic = { status: 'live', reports: [{ by: 'a', reason: 'licensed', at: 1 }] };
   assert.equal(autoHide(lic, cfg), true);
+});
+
+test('a shared page resolves each author once, picks the first live avatar and reads both afresh next time', async () => {
+  const users = new Map([['a', { name: 'Ada' }]]);
+  const lookups = [];
+  let visits = 0;
+  const first = { type: 'avatar', status: 'live', get owner() { visits++; return 'a'; }, media: [] };
+  const items = [
+    { type: 'avatar', owner: 'a', status: 'hidden', media: ['hidden'] },
+    first,
+    { type: 'avatar', owner: 'a', status: 'live', media: ['later'] },
+    { type: 'avatar', owner: 'b', status: 'live', media: ['b'] },
+    ...['a', 'b', 'a', 'b'].map((owner, id) => ({ id, type: 'tip', owner, status: 'live', createdAt: 4 - id })),
+  ];
+  const { routes } = libraryRoutes({
+    cfg: libraryConfig({ LIBRARY: 'on' }), readSession: () => ({ id: 'viewer' }),
+    budgets: { take: () => 0 }, perms: { can: () => ({ ok: true }) }, store: { all: () => items },
+    userById(id) { lookups.push(id); return users.get(id) || null; },
+    json(res, status, body) { assert.equal(status, 200); res.items = body.items; },
+  });
+  const list = async () => {
+    const res = {};
+    await routes['GET /api/shared']({ url: '/api/shared?type=tip' }, res);
+    return res.items.map(it => it.by);
+  };
+  const by = await list();
+  assert.deepEqual(by[0], { id: 'a', name: 'Ada', avatar: null });
+  assert.deepEqual(by[1], { id: 'b', name: '', avatar: null });
+  assert.deepEqual(by.slice(2), by.slice(0, 2));
+  assert.notEqual(by[0], by[2]);
+  assert.deepEqual(lookups, ['a', 'b']);
+  assert.equal(visits, 1);
+
+  users.set('a', { name: 'Amy' });
+  users.set('b', { name: 'Ben' });
+  first.media = ['replacement'];
+  const again = await list();
+  assert.deepEqual(again[0], { id: 'a', name: 'Amy', avatar: 'replacement' });
+  assert.deepEqual(again[1], { id: 'b', name: 'Ben', avatar: 'b' });
+  assert.equal(visits, 2);
 });

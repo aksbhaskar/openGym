@@ -48,16 +48,36 @@ export function libraryRoutes(deps) {
   };
 
   // The attribution block, read fresh: a renamed person shows their new name.
-  const avatarOf = owner => store.all().find(i => i.owner === owner && i.type === 'avatar' && i.status === 'live')?.media?.[0] || null;
-  function forClient(it, viewer, { full = false } = {}) {
-    const owner = userById(it.owner);
+  const liveAvatar = it => it.type === 'avatar' && it.status === 'live';
+  function pageForClient(page, viewer, items) {
+    const authors = new Map();
+    let pending = 0;
+    for (const { owner } of page) {
+      if (authors.has(owner)) continue;
+      const user = userById(owner);
+      authors.set(owner, { user, avatar: null });
+      if (user) pending++;
+    }
+    // Keep the first live item in store order, even if its media is empty.
+    if (pending) for (const it of items) {
+      if (!liveAvatar(it)) continue;
+      const author = authors.get(it.owner);
+      if (!author?.user || author.avatar) continue;
+      author.avatar = it;
+      if (--pending === 0) break;
+    }
+    return page.map(it => forClient(it, viewer, { author: authors.get(it.owner) }));
+  }
+  function forClient(it, viewer, { full = false, author } = {}) {
+    const owner = author ? author.user : userById(it.owner);
+    const avatar = author ? author.avatar : owner && store.all().find(i => i.owner === it.owner && liveAvatar(i));
     const mine = it.owner === viewer.id;
     const out = {
       id: it.id, type: it.type, gymId: it.gymId || null, title: it.title, desc: it.desc, lang: it.lang,
       media: it.status === 'removed' ? [] : it.media, version: it.version, rev: it.rev, status: it.status,
       createdAt: it.createdAt, updatedAt: it.updatedAt, consentId: it.consent?.id || null,
       stats: { imports: it.stats?.imports || 0 },
-      by: { id: it.owner, name: owner?.name || '', avatar: owner ? avatarOf(it.owner) : null },
+      by: { id: it.owner, name: owner?.name || '', avatar: avatar?.media?.[0] || null },
       at: it.createdAt,
       // `src`: which of the owner's own things this is (`sound:<id>`), so their app can show
       // "Shared" on it without a marker in the synced state. Only ever sent to the owner.
@@ -136,7 +156,8 @@ export function libraryRoutes(deps) {
       // Tips about one exercise: the exercise sheet's "Tips from your gym".
       const exId = q.get('ex') || '';
       const cursor = Math.max(0, parseInt(q.get('cursor') || '0', 10) || 0);
-      let rows = store.all().filter(it => {
+      const items = store.all();
+      const rows = items.filter(it => {
         if (type && it.type !== type) return false;
         if (exId && (it.type !== 'tip' || it.payload?.exId !== exId)) return false;
         if (!cfg.types.includes(it.type) && it.owner !== user.id) return false;
@@ -152,7 +173,7 @@ export function libraryRoutes(deps) {
         ? (a, b) => (b.stats?.imports || 0) - (a.stats?.imports || 0) || b.createdAt - a.createdAt
         : (a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
       const page = rows.slice(cursor, cursor + PAGE);
-      json(res, 200, { items: page.map(it => forClient(it, user)), next: cursor + PAGE < rows.length ? String(cursor + PAGE) : null, total: rows.length });
+      json(res, 200, { items: pageForClient(page, user, items), next: cursor + PAGE < rows.length ? String(cursor + PAGE) : null, total: rows.length });
     }),
 
     'GET /api/shared/{id}': guard('library.list', async (req, res, user) => {

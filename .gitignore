@@ -17,6 +17,9 @@ node_modules/
 node_modules
 .claude/
 .agents/
+AGENTS.md
+.Codex/
+settings.local.json
 .superpowers/
 
 # Nix build result symlinks
